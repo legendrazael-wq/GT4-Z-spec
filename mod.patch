@@ -1,0 +1,352 @@
+diff --git a/src/gt4r/app/race_world.cpp b/src/gt4r/app/race_world.cpp
+index 0ebd360..067db1a 100644
+--- a/src/gt4r/app/race_world.cpp
++++ b/src/gt4r/app/race_world.cpp
+@@ -1,4 +1,5 @@
+ #include "gt4r/app/race_world.h"
++#include "gt4r/sim/ai/ai_setelan.h"
+ #include "gt4r/app/world_record.h"
+ 
+ #include "gt4r/net/lan_rules.h"
+@@ -1168,6 +1169,19 @@ void RaceWorld::step(std::span<const race::CarInput> inputs, bool hold, bool pla
+     for (size_t i = 0; field_ && session_ && i < ended_.size(); ++i)
+         if (ended_[i]) session_->set_ended_kind(i, u8(field_->kind(i)));
+     if (field_ && session_) // (each driver deciding within the step; the player's own input kept once he drives)
++    {
++        field_->user_level = ai_level;
++        unsigned yield = 0;
++        const auto cars = session_->cars();
++        for (size_t i = 1; flash_lamps && i < cars.size() && i < 32; ++i) {
++            const auto& me = cars[0];
++            const float dx = cars[i].position.x - me.position.x, dz = cars[i].position.z - me.position.z;
++            const float ahead = dx * me.forward.x + dz * me.forward.z, side = dx * me.right.x + dz * me.right.z;
++            if (ahead > 0 && ahead < sim::ai::setelan::kJarakDikedip && std::fabs(side) < 5.0f) yield |= 1u << i;
++        }
++        field_->user_yield = yield;
++    }
++    if (field_ && session_)
+         field_->step(*session_, driven, computer_player_ && !player_by_computer ? 0 : -1, hold ? std::max(1u, hold_left) : 0);
+     else if (hold && session_) session_->hold_once(inputs);
+     else if (hold) {
+@@ -2453,6 +2467,7 @@ race::CarVisual::DashView* RaceWorld::dash_of(size_t i, const race::CarState& s)
+     if (m.dashes.size() != car_visuals_.size()) m.dashes.resize(car_visuals_.size()); // (not while a picture's items point into it)
+     race::CarVisual::DashView& d = m.dashes[i];
+     d.reading = {.rpm = int(s.engine_rpm), .gear = s.gear, .speed = s.speed, .player_mph = dash_mph_, .picture = m.dash_clock};
++    d.reading.steer_deg = -s.wheels[0].steer * 57.2958f * 14.0f; // rasio setir 14 : 1
+     if (const float scale = course_->color_scale(); race::engine_multiplies_picture() && scale > 0) d.glow = 1 / scale;
+     if (i < dash_laps_.size()) d.reading.lap_ms = dash_laps_[i].first, d.reading.lap = dash_laps_[i].second;
+     return &d;
+@@ -2878,6 +2893,7 @@ RaceWorld::Scene RaceWorld::collect(std::span<const race::CarState> cars, const
+     o = draw_options(*course_, far, !app_.db()->prologue());
+     // (With the optional full lighting too: its own headlights hardly show on a course darkened by the hour.)
+     if (tod_.active() && look.lamps > 0) o.beams = head_beams(cars, pose.eye, look.lamps);
++    o.beam_range = 36.0f; // lampu malam lebih jauh (bawaan 24 m)
+     const float scale = course_->color_scale();
+     race::draw_at_picture_scale(o, scale);
+     race::light_at_picture_scale(m.items, 0, scale);
+@@ -2928,6 +2944,13 @@ std::vector<render::DrawOptions::Beam> RaceWorld::head_beams(std::span<const rac
+         for (const gt3r::race::CarLampRecord& r : head) mid = mid + r.pos * (1.0f / float(head.size()));
+         b.pos = head.empty() ? at + b.fwd * 1.8f + b.up * 0.6f : body.transform_point(mid);
+         b.strength = std::clamp(strength, 0.0f, 1.0f);
++        const bool blink_off = std::fmod(weather_seconds(), 0.4) >= 0.2;
++        if (i == 0 && (flash_lamps ? blink_off : lamps_off)) b.strength = 0.0f; // kedip tetap jalan walau lampu mati
++        if (i != 0 && sim::ai::setelan::kAiBolehKedip && blink_off) {
++            const float dx = cars[0].position.x - cars[i].position.x, dz = cars[0].position.z - cars[i].position.z;
++            const float ahead = dx * cars[i].forward.x + dz * cars[i].forward.z, side = dx * cars[i].right.x + dz * cars[i].right.z;
++            if (ahead > 0 && ahead < sim::ai::setelan::kJarakAiKedip && std::fabs(side) < 3.0f) b.strength = 0.0f;
++        }
+         const RVec d = b.pos - eye;
+         all.emplace_back(render::dot(d, d), b);
+     }
+diff --git a/src/gt4r/app/race_world.h b/src/gt4r/app/race_world.h
+index 08ef00b..e35f012 100644
+--- a/src/gt4r/app/race_world.h
++++ b/src/gt4r/app/race_world.h
+@@ -159,6 +159,9 @@ public:
+     // A mod course's weather (the shared engine's race/weather.h; [weather] of its INI): its clock in seconds since the run
+     // began (Animations::weather_steps: kept by a replay, its keyframes and a photo's moment), the lightning's flash now.
+     double weather_seconds() const;
++    bool flash_lamps = false; // tombol KEDIP
++    bool lamps_off = false;   // tombol LAMPU
++    int ai_level = 1;         // tombol AI: 0 santai, 1 normal, 2 agresif
+     float weather_flash() const;
+     // The race's sound held or going again, and with it a mod course's rain (present() starts it again).
+     void pause_sound(bool paused);
+diff --git a/src/gt4r/app/screen_race.cpp b/src/gt4r/app/screen_race.cpp
+index 8fc9d5e..9ad5d30 100644
+--- a/src/gt4r/app/screen_race.cpp
++++ b/src/gt4r/app/screen_race.cpp
+@@ -5945,8 +5945,20 @@ public:
+         if (!playing()) return {};
+         return {.ghost = race_->ghost_to_switch(), .line = race_->line_to_switch(), .ghost_off = race_->ghost_off(), .line_off = race_->line_off()};
+     }
++    // Tombol LAMPU, KEDIP, AI di tengah atas layar saat mengemudi.
++    SDL_FRect extra_button(int k) const { return SDL_FRect{extra_ui_w_ / 2 - 112 + float(k) * 76, 44, 72, 26}; }
++    int extra_button_at(float x, float y) const {
++        if (extra_ui_w_ <= 0 || !playing()) return -1;
++        for (int k = 0; k < 3; ++k) {
++            const SDL_FRect b = extra_button(k);
++            if (x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h) return k;
++        }
++        return -1;
++    }
+     // The pit stop menu's items, tapped before any on-screen control over them.
+-    bool takes_touch(float x, float y) const override { return pit_open_ && pit_ && !race_->replaying() && RaceHud::movie_button_at(*pit_, x, y); }
++    bool takes_touch(float x, float y) const override {
++        return extra_button_at(x, y) >= 0 || (pit_open_ && pit_ && !race_->replaying() && RaceHud::movie_button_at(*pit_, x, y));
++    }
+     bool touch_top_row() const override { return race_ != nullptr; } // (its display's top corners under the menu layout's buttons)
+     // A replay, a demonstration or a Prologue lesson's guide film watched: not a pause, a quick menu, the results or a replay
+     // held still, which are used.
+@@ -6392,6 +6404,16 @@ public:
+             if (race_) editor_->event(e, editor_scene());
+             return;
+         }
++        int k = -1;
++        if (e.type == SDL_EVENT_FINGER_DOWN && e.tfinger.touchID != SDL_MOUSE_TOUCHID) k = extra_button_at(e.tfinger.x, e.tfinger.y);
++        if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN && e.button.which != SDL_TOUCH_MOUSEID) k = extra_button_at(e.button.x, e.button.y);
++        if (k >= 0) {
++            RaceWorld& wd = race_->world();
++            if (k == 0) wd.lamps_off = !wd.lamps_off;
++            else if (k == 1) wd.flash_lamps = !wd.flash_lamps;
++            else wd.ai_level = (wd.ai_level + 1) % 3;
++            return;
++        }
+         if (e.type == SDL_EVENT_DID_ENTER_FOREGROUND) {
+             bg_episode_.foreground();
+             return;
+@@ -6714,6 +6736,17 @@ public:
+         if (pit_open_ && pit_ && hud_ && !results_shown() && !race_->replaying()) hud_->draw_movie(*pit_movie_, *pit_);
+         if (!paused_ && song_shown_ > 0) draw_song(app, ui, false);
+         if (!paused_ && !export_setup_) draw_scrub(ui);
++        extra_ui_w_ = float(ui.width());
++        if (playing()) {
++            const RaceWorld& wd = race_->world();
++            const char* const names[] = {"AI SANTAI", "AI NORMAL", "AI AGRESIF"};
++            const char* const label[] = {wd.lamps_off ? "LAMPU OFF" : "LAMPU ON", "KEDIP", names[wd.ai_level]};
++            for (int k = 0; k < 3; ++k) {
++                const SDL_FRect b = extra_button(k);
++                ui.fill_round(b.x, b.y, b.w, b.h, 6, k == 1 && wd.flash_lamps ? Color{230, 180, 30, 230} : Color{12, 14, 20, 170});
++                ui.text(b.x + (b.w - Ui::text_width(label[k])) / 2, b.y + 9, label[k], colors::kText);
++            }
++        }
+         if (!editor_ && !benchmark_ && !replay_paused_ && !scrubber_.picture_held()) {
+             // Online the simulation waits for the other players. The frame clock runs from entry even while waiting.
+             const float cover = online_ ? race::start_cover(float(clock_)) : std::max(race_->picture_cover(), replay_exit_.cover());
+@@ -9886,6 +9919,7 @@ private:
+     std::unique_ptr<race::StrobePlayer> pit_; // the PIT STOP menu
+     PitChoice pit_choice_;
+     bool pit_open_ = false, pit_touched_ = false;
++    float extra_ui_w_ = 0;
+     std::unique_ptr<race::StrobePlayer> monitor_; // B-spec's Race Monitor, while it is up
+     int monitor_speed_ = 1;                       // its view speed (the monitor's +0x74): the race's steps a frame while it is up
+     bool monitor_map_ = true;                     // the course map shown (the monitor's +0x70: MAP_PANEL), else the rows' L / P / Best
+diff --git a/src/gt4r/formats/db/mod_car_dash.cpp b/src/gt4r/formats/db/mod_car_dash.cpp
+index d9918cb..a7ebe9f 100644
+--- a/src/gt4r/formats/db/mod_car_dash.cpp
++++ b/src/gt4r/formats/db/mod_car_dash.cpp
+@@ -11,7 +11,7 @@ namespace gt4r::db {
+ namespace {
+ 
+ constexpr std::string_view kDashKeys[] = {
+-    "tach_pivot", "tach_axis", "tach_sweep_deg", "tach_max", "tach_points",
++    "steer_pivot", "steer_axis", "tach_pivot", "tach_axis", "tach_sweep_deg", "tach_max", "tach_points",
+     "speed_pivot", "speed_axis", "speed_sweep_deg", "speed_max", "speed_points", "speed_units",
+     "digits", "speed_digits", "rpm_digits", "gear_digit", "gear_reverse", "leading_zeros",
+     "speed_digits_picture", "rpm_digits_picture", "gear_digits_picture",
+@@ -157,6 +157,13 @@ std::optional<ModCarDash> read_dash(const DashText& dash, const DashText& lap_bo
+     }
+     d.tach = in.needle("tach", max_rpm);
+     d.speed = in.needle("speed", std::nullopt);
++    if (in.has("steer_pivot") && in.has("steer_axis")) {
++        d.steer.pivot = in.point("steer_pivot"), d.steer.axis = in.point("steer_axis");
++        const float len = std::sqrt(d.steer.axis[0] * d.steer.axis[0] + d.steer.axis[1] * d.steer.axis[1] + d.steer.axis[2] * d.steer.axis[2]);
++        if (!(len > 1e-4f)) in.bad("steer_axis has no direction");
++        for (float& v : d.steer.axis) v /= len;
++        d.steer.points = {{-540.0f, -540.0f}, {540.0f, 540.0f}};
++    }
+     d.speed_digits = in.digits("speed_digits", "speed_digits_picture", 3);
+     d.rpm_digits = in.digits("rpm_digits", "rpm_digits_picture", 5);
+     d.gear_digit = in.digits("gear_digit", "gear_digits_picture", 1);
+@@ -252,6 +259,7 @@ std::vector<std::string> ModCarDash::objects() const {
+     std::vector<std::string> out;
+     if (!tach.points.empty()) out.emplace_back(kTach);
+     if (!speed.points.empty()) out.emplace_back(kSpeed);
++    if (!steer.points.empty()) out.emplace_back(kSteer);
+     for (const Digits* d : numbers()) out.insert(out.end(), d->places.begin(), d->places.end());
+     out.insert(out.end(), bar.begin(), bar.end());
+     for (const std::string* one : {&shift, &reverse})
+diff --git a/src/gt4r/formats/db/mod_car_dash.h b/src/gt4r/formats/db/mod_car_dash.h
+index baf9874..225028b 100644
+--- a/src/gt4r/formats/db/mod_car_dash.h
++++ b/src/gt4r/formats/db/mod_car_dash.h
+@@ -21,6 +21,7 @@ using DashText = std::map<std::string, std::string>; // a section's keys and the
+ struct ModCarDash {
+     // The needles' own objects have these names. The others are named by the sections.
+     static constexpr std::string_view kTach = "tach_needle", kSpeed = "speed_needle";
++    static constexpr std::string_view kSteer = "steering_wheel";
+ 
+     struct Needle {
+         std::array<float, 3> pivot{}, axis{};        // in the .glb's coordinates, the axis out of the dial
+@@ -28,7 +29,7 @@ struct ModCarDash {
+         // Counterclockwise as seen from the axis' end. Held at the first and last point.
+         float degrees(float reading) const;
+     };
+-    Needle tach, speed;
++    Needle tach, speed, steer; // steer: setir; reading = derajat putar setir
+ 
+     enum class Units { Kmh, Mph, Player } units = Units::Kmh;
+     // A number's places from left to right, and its picture of 11 cells: 0 to 9, then N.
+@@ -56,6 +57,7 @@ struct ModCarDash {
+     struct Reading {
+         int rpm = 0;
+         int gear = 0;            // 0 neutral, -1 reverse
++        float steer_deg = 0;     // putaran setir (derajat, + kiri)
+         float speed = 0;         // m/s
+         bool player_mph = false; // the player's units
+         int picture = 0;         // counts 60ths, for the blinking light
+diff --git a/src/gt4r/formats/model/dash_glb.cpp b/src/gt4r/formats/model/dash_glb.cpp
+index 8f5ad89..a40fb87 100644
+--- a/src/gt4r/formats/model/dash_glb.cpp
++++ b/src/gt4r/formats/model/dash_glb.cpp
+@@ -193,6 +193,7 @@ Models build(ByteSpan glb, const ModCarDash& dash, const Picture& picture, const
+     Models out;
+     if (!dash.tach.points.empty()) out.needle[0] = objects.load(std::string(ModCarDash::kTach), false, options, name);
+     if (!dash.speed.points.empty()) out.needle[1] = objects.load(std::string(ModCarDash::kSpeed), false, options, name);
++    if (!dash.steer.points.empty()) out.needle[2] = objects.load(std::string(ModCarDash::kSteer), false, options, name);
+     for (scene::Model& needle : out.needle) needle.compute_bounds();
+ 
+     scene::Model& lit = out.lit;
+diff --git a/src/gt4r/formats/model/dash_glb.h b/src/gt4r/formats/model/dash_glb.h
+index ba36b65..df135d8 100644
+--- a/src/gt4r/formats/model/dash_glb.h
++++ b/src/gt4r/formats/model/dash_glb.h
+@@ -32,7 +32,7 @@ std::vector<std::string> missing_objects(const std::string& path, const std::vec
+ Bytes without_objects(ByteSpan glb, const std::vector<std::string>& objects);
+ 
+ struct Models {
+-    std::array<gt3r::scene::Model, 2> needle; // the tachometer's and the speedometer's, as modeled
++    std::array<gt3r::scene::Model, 3> needle; // the tachometer's and the speedometer's, as modeled
+     gt3r::scene::Model lit;                   // the rest: each mesh's node is its number (ModCarDash::digit, segment ..)
+ };
+ // In the loader's frame (x to the right, the front at -z). `picture`: one of ModCarDash::pictures() decoded, none to leave its
+diff --git a/src/gt4r/race/car_visual.cpp b/src/gt4r/race/car_visual.cpp
+index 5e73f16..e3521f3 100644
+--- a/src/gt4r/race/car_visual.cpp
++++ b/src/gt4r/race/car_visual.cpp
+@@ -1798,7 +1798,7 @@ void CarVisual::build_dash(const ModCarBody& b, const std::string& name) try {
+             for (scene::Vertex& v : mesh.vertices) v.pos[1] -= dash_down_;
+         model.compute_bounds();
+     };
+-    for (size_t i = 0; i < 2; ++i)
++    for (size_t i = 0; i < 3; ++i)
+         if (!m.needle[i].meshes.empty()) lower(m.needle[i]), to_gpu(dash_needles_[i], std::move(m.needle[i]));
+     if (!m.lit.meshes.empty()) lower(m.lit), to_gpu(dash_lit_, std::move(m.lit));
+     b.dash->show({}, dash_rest_);
+@@ -1812,12 +1812,12 @@ void CarVisual::add_dash(std::vector<render::DrawItem>& items, const Mat4& body,
+     constexpr float kFar = 40; // (too small to read from further off)
+     const db::ModCarDash::Reading rest;
+     const db::ModCarDash::Reading& now = view ? view->reading : rest;
+-    for (size_t i = 0; i < 2; ++i) {
++    for (size_t i = 0; i < 3; ++i) {
+         if (!dash_needles_[i]) continue;
+-        const db::ModCarDash::Needle& n = i ? dash_->speed : dash_->tach;
++        const db::ModCarDash::Needle& n = i == 2 ? dash_->steer : i ? dash_->speed : dash_->tach;
+         // The file's half turn about Y (own_body) leaves the way round as it is.
+         const render::Vec3 pivot{-n.pivot[0], n.pivot[1] - dash_down_, -n.pivot[2]};
+-        const float half = (i ? dash_->speed_degrees(now) : dash_->tach_degrees(now)) * 3.14159265f / 360.0f, s = std::sin(half);
++        const float half = (i == 2 ? n.degrees(now.steer_deg) : i ? dash_->speed_degrees(now) : dash_->tach_degrees(now)) * 3.14159265f / 360.0f, s = std::sin(half);
+         render::DrawItem it{dash_needles_[i].get(),
+                             body * render::translate(pivot) * render::rotate_quat(std::cos(half), -n.axis[0] * s, n.axis[1] * s, -n.axis[2] * s) * render::translate(-pivot), 0};
+         it.draw_distance = kFar;
+diff --git a/src/gt4r/race/car_visual.h b/src/gt4r/race/car_visual.h
+index 09b96b3..ebb0d59 100644
+--- a/src/gt4r/race/car_visual.h
++++ b/src/gt4r/race/car_visual.h
+@@ -487,7 +487,7 @@ private:
+     bool own_body_ = false; // a mod's body of its own (a glTF), not the model's
+     // Its working dash: the needles (the tachometer's, the speedometer's), what is lit, and the lit numbers at rest.
+     std::optional<db::ModCarDash> dash_;
+-    std::array<std::unique_ptr<render::GpuModel>, 2> dash_needles_;
++    std::array<std::unique_ptr<render::GpuModel>, 3> dash_needles_;
+     std::unique_ptr<render::GpuModel> dash_lit_;
+     std::vector<u16> dash_rest_;
+     float dash_down_ = 0; // the body's drop (own_body's)
+diff --git a/src/gt4r/sim/ai/ai_setelan.h b/src/gt4r/sim/ai/ai_setelan.h
+new file mode 100644
+index 0000000..0f40cfe
+--- /dev/null
++++ b/src/gt4r/sim/ai/ai_setelan.h
+@@ -0,0 +1,15 @@
++#pragma once
++// Setelan logika AI. Ubah angkanya, commit, lalu build ulang.
++namespace gt4r::sim::ai::setelan {
++// Level SANTAI
++inline constexpr float kSantaiGas = 0.85f;      // 1.0 = gas penuh
++// Level AGRESIF
++inline constexpr float kAgresifTikung = 1.06f;  // kecepatan di tikungan
++inline constexpr float kAgresifRem = 1.10f;     // di atas 1 = ngerem lebih telat
++// AI kasih jalan saat dikedip
++inline constexpr float kMinggirGas = 0.35f;     // sisa gas AI yang dikedip
++inline constexpr float kJarakDikedip = 35.0f;   // meter di depan pemain
++// AI ngedip pemain yang ada di depannya
++inline constexpr bool kAiBolehKedip = true;
++inline constexpr float kJarakAiKedip = 12.0f;   // meter
++} // namespace gt4r::sim::ai::setelan
+diff --git a/src/gt4r/sim/ai/drivers.cpp b/src/gt4r/sim/ai/drivers.cpp
+index 5d8bf20..45d6b1a 100644
+--- a/src/gt4r/sim/ai/drivers.cpp
++++ b/src/gt4r/sim/ai/drivers.cpp
+@@ -1,4 +1,5 @@
+ #include "gt4r/sim/ai/drivers.h"
++#include "gt4r/sim/ai/ai_setelan.h"
+ 
+ #include "gt4r/sim/suspend_snapshot.h"
+ 
+@@ -41,6 +42,7 @@ struct Field::Driver {
+     int index = 0;          // the car's grid index
+     int drive_class = 0;
+     Params p;
++    std::optional<std::pair<decltype(Params::brake), decltype(Params::brake)>> base_pace; // corner_scale, brake asli
+     // The plan (the driver object D, 0x463C00 ..).
+     int line = 6, prev_line = 6, next = 0, mode = 0, next_kind = 0; // +0x1C / +0x21 / +0x1D / +0x1E / +0x1F
+     F v_cur, v_next;        // +0x24 / +0x28
+@@ -2191,7 +2193,15 @@ void Field::decide_car(size_t car, race::CarInput& in) {
+     {
+         const ex::Car& c = session_->record(d.car);
+         if ((d.control != 0 || d.kind != 0) && c.race_hold == 0 && (c.hold != 0 || d.kind == 8)) idle(d);
+-        else decide(d);
++        else {
++            if (d.control == 2) { // hanya mobil komputer
++                if (!d.base_pace) d.base_pace = std::pair{d.p.corner_scale, d.p.brake};
++                const bool hard = user_level == 2;
++                d.p.corner_scale = hard ? decltype(Params::brake)(d.base_pace->first.host() * setelan::kAgresifTikung) : d.base_pace->first;
++                d.p.brake = hard ? decltype(Params::brake)(d.base_pace->second.host() * setelan::kAgresifRem) : d.base_pace->second;
++            }
++            decide(d);
++        }
+     }
+     const bool smart = smart_drive(d); // (its throttle goes in as it is)
+     // The outputs into the controls (0x464F38): the throttle pedal slews to the wanted throttle by the step in the arcs.
+@@ -2208,6 +2218,8 @@ void Field::decide_car(size_t car, race::CarInput& in) {
+     in.steer = std::clamp(-share, -1.0f, 1.0f);
+     in.steer_angle = steer; // the session takes the angle itself (the command F +0x468), past the pad's lock curve
+     in.throttle = d.applied_throttle;
++    if (d.control == 2 && user_level == 0) in.throttle *= setelan::kSantaiGas;
++    if (d.control == 2 && d.car < 32 && (user_yield >> d.car & 1u)) in.throttle *= setelan::kMinggirGas;
+     in.brake = d.brake.host();
+     in.reverse = d.reverse;
+     // (a player's car its driver drives, in its rolling start, the pits or after its finish, keeps its control source, 0: F +0x467
+diff --git a/src/gt4r/sim/ai/drivers.h b/src/gt4r/sim/ai/drivers.h
+index 41ce46a..548790e 100644
+--- a/src/gt4r/sim/ai/drivers.h
++++ b/src/gt4r/sim/ai/drivers.h
+@@ -215,6 +215,8 @@ public:
+                                        std::span<const size_t> computer, const Pace& pace = {});
+ 
+     // The inputs during a start's countdown: the engines held around their shift speed.
++    int user_level = 1;      // 0 santai, 1 normal, 2 agresif (tombol AI)
++    unsigned user_yield = 0; // bit per mobil: sedang dikedip pemain
+     void hold(std::span<race::CarInput> inputs);
+     // The inputs for the next step (call once per Session step, before it).
+     void drive(std::span<race::CarInput> inputs);
