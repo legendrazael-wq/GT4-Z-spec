@@ -1,0 +1,11 @@
+--- a/src/render/view3d.cpp
++++ b/src/render/view3d.cpp
+@@ -112,7 +112,7 @@
+     std::copy(o.beam_rgb.begin(), o.beam_rgb.end(), b.rgb);
+     for (int k = 0; k < n; ++k) {
+         const DrawOptions::Beam& m = o.beams[size_t(k)];
+-        put(b.pos[k], m.pos), put(b.fwd[k], m.fwd), put(b.up[k], m.up), put(b.right[k], normalize(cross(m.fwd, m.up)));
++        put(b.pos[k], m.pos), put(b.fwd[k], m.fwd), put(b.up[k], m.up), put(b.right[k], normalize(cross(m.fwd, m.up)) * 1.7f); // sorot lebih sempit
+         b.pos[k][3] = m.strength;
+     }
+     SDL_PushGPUFragmentUniformData(cmd, 1, &b, sizeof(b));

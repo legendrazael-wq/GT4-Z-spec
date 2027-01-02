@@ -1,4 +1,5 @@
 #include "gt4r/app/race_world.h"
+#include "gt4r/sim/ai/ai_setelan.h"
 #include "gt4r/app/world_record.h"
 
 #include "gt4r/net/lan_rules.h"
@@ -1168,6 +1169,23 @@ void RaceWorld::step(std::span<const race::CarInput> inputs, bool hold, bool pla
     for (size_t i = 0; field_ && session_ && i < ended_.size(); ++i)
         if (ended_[i]) session_->set_ended_kind(i, u8(field_->kind(i)));
     if (field_ && session_) // (each driver deciding within the step; the player's own input kept once he drives)
+    {
+        field_->user_level = ai_level;
+        unsigned yield = 0, yield_right = 0;
+        const auto cars = session_->cars();
+        for (size_t i = 1; flash_lamps && i < cars.size() && i < 32; ++i) {
+            const auto& me = cars[0];
+            const float dx = cars[i].position.x - me.position.x, dz = cars[i].position.z - me.position.z;
+            const float ahead = dx * me.forward.x + dz * me.forward.z, side = dx * me.right.x + dz * me.right.z;
+            if (ahead > 0 && ahead < sim::ai::setelan::kJarakDikedip && std::fabs(side) < 5.0f) {
+                yield |= 1u << i;
+                if (side >= 0) yield_right |= 1u << i; // sudah di kanan pemain: minggir ke kanan
+            }
+        }
+        field_->user_yield = yield;
+        field_->user_yield_right = yield_right;
+    }
+    if (field_ && session_)
         field_->step(*session_, driven, computer_player_ && !player_by_computer ? 0 : -1, hold ? std::max(1u, hold_left) : 0);
     else if (hold && session_) session_->hold_once(inputs);
     else if (hold) {
@@ -2453,6 +2471,7 @@ race::CarVisual::DashView* RaceWorld::dash_of(size_t i, const race::CarState& s)
     if (m.dashes.size() != car_visuals_.size()) m.dashes.resize(car_visuals_.size()); // (not while a picture's items point into it)
     race::CarVisual::DashView& d = m.dashes[i];
     d.reading = {.rpm = int(s.engine_rpm), .gear = s.gear, .speed = s.speed, .player_mph = dash_mph_, .picture = m.dash_clock};
+    d.reading.steer_deg = -s.wheels[0].steer * 57.2958f * 14.0f; // rasio setir 14 : 1
     if (const float scale = course_->color_scale(); race::engine_multiplies_picture() && scale > 0) d.glow = 1 / scale;
     if (i < dash_laps_.size()) d.reading.lap_ms = dash_laps_[i].first, d.reading.lap = dash_laps_[i].second;
     return &d;
@@ -2511,6 +2530,7 @@ void RaceWorld::render(Ui& ui, const SDL_FRect& rect, std::span<const race::CarS
     const float aspect = rect.w / std::max(rect.h, 1.0f);
     const Uint64 start = SDL_GetTicksNS();
     Scene scene = collect(cars, pose, focus, hidden, half, aspect, rect.h);
+    line_view = pose.view, line_eye = pose.eye, line_fov = pose.fov;
     // The camera's near plane, where the guard band clips too (docs/formats/camera.md "Near and far"). (The backdrop's far plane
     // lies a hundred times as far as the scenery's.)
     scene.options.guard_near = pose.near;
@@ -2878,6 +2898,8 @@ RaceWorld::Scene RaceWorld::collect(std::span<const race::CarState> cars, const 
     o = draw_options(*course_, far, !app_.db()->prologue());
     // (With the optional full lighting too: its own headlights hardly show on a course darkened by the hour.)
     if (tod_.active() && look.lamps > 0) o.beams = head_beams(cars, pose.eye, look.lamps);
+    else if (night_) o.beams = head_beams(cars, pose.eye, 1.0f); // trek malam bawaan
+    if (o.beams.empty() && (lamp_mode == 1 || flash_lamps)) o.beams = head_beams(cars, pose.eye, 1.0f); // siang
     o.beam_range = 36.0f; // lampu malam lebih jauh (bawaan 24 m)
     const float scale = course_->color_scale();
     race::draw_at_picture_scale(o, scale);
@@ -2915,6 +2937,57 @@ RaceWorld::Scene RaceWorld::collect(std::span<const race::CarState> cars, const 
     return s;
 }
 
+// Dynamic racing line: titik di garis balap komputer, warnanya menurut kecepatan mobil pemain.
+std::vector<RaceWorld::LineDot> RaceWorld::line_dots(const race::CarState& me, float w, float h) const {
+    std::vector<LineDot> out;
+    if (!race_line || !field_) return out;
+    const auto& line = field_->lines().line(sim::ai::CourseLines::kMain);
+    const size_t n = line.size();
+    if (n < 8) return out;
+    size_t near = 0;
+    float best = 1e18f;
+    for (size_t i = 0; i < n; ++i) {
+        const float dx = line[i].x - me.position.x, dz = -line[i].y - me.position.z;
+        if (dx * dx + dz * dz < best) best = dx * dx + dz * dz, near = i;
+    }
+    // Titik sampai 160 m ke depan, lalu batas kecepatan dihitung mundur dari tikungan.
+    std::vector<size_t> ids;
+    float dist = 0;
+    for (size_t k = 0; k < n && dist < 160.0f; ++k) {
+        ids.push_back((near + k) % n);
+        dist += line[ids.back()].length;
+    }
+    std::vector<float> limit(ids.size());
+    float next = 200.0f;
+    for (size_t k = ids.size(); k-- > 0;) {
+        const auto& p = line[ids[k]];
+        const float corner = p.kind == 0 ? 200.0f : std::sqrt(std::fabs(p.radius) * 12.0f); // cengkeraman
+        next = std::min(corner, std::sqrt(next * next + 2.0f * 9.0f * p.length));          // daya rem
+        limit[k] = next;
+    }
+    const float focal = (h * 4.0f / 3.0f) * 0.5f / std::tan(line_fov * 0.5f);
+    const auto& m = line_view;
+    float along = 0, drawn = 0;
+    for (size_t k = 0; k < ids.size(); ++k) {
+        const auto& a = line[ids[k]];
+        const auto& b = line[(ids[k] + 1) % n];
+        for (; drawn < along + a.length; drawn += 3.0f) { // satu titik tiap 3 m
+            const float t = a.length > 0 ? (drawn - along) / a.length : 0;
+            const RVec pos{a.x + (b.x - a.x) * t, a.height + a.rise * t + 0.15f, -(a.y + (b.y - a.y) * t)};
+            const float vx = m.at(0, 0) * pos.x + m.at(0, 1) * pos.y + m.at(0, 2) * pos.z + m.at(0, 3);
+            const float vy = m.at(1, 0) * pos.x + m.at(1, 1) * pos.y + m.at(1, 2) * pos.z + m.at(1, 3);
+            const float vz = m.at(2, 0) * pos.x + m.at(2, 1) * pos.y + m.at(2, 2) * pos.z + m.at(2, 3);
+            if (vz > -4.0f || drawn < 5.0f) continue;
+            const float sx = w * 0.5f + vx / -vz * focal, sy = h * 0.5f - vy / -vz * focal;
+            if (sx < 0 || sx > w || sy < 0 || sy > h) continue;
+            const float v = std::fabs(me.speed);
+            out.push_back({sx, sy, v > limit[k] + 1.0f ? 2 : v > limit[k] * 0.88f ? 1 : 0});
+        }
+        along += a.length;
+    }
+    return out;
+}
+
 std::vector<render::DrawOptions::Beam> RaceWorld::head_beams(std::span<const race::CarState> cars, const RVec& eye, float strength) const {
     std::vector<std::pair<float, render::DrawOptions::Beam>> all;
     for (size_t i = 0; i < std::min(cars.size(), car_visuals_.size()) && !cars_hidden_; ++i) {
@@ -2929,6 +3002,14 @@ std::vector<render::DrawOptions::Beam> RaceWorld::head_beams(std::span<const rac
         for (const gt3r::race::CarLampRecord& r : head) mid = mid + r.pos * (1.0f / float(head.size()));
         b.pos = head.empty() ? at + b.fwd * 1.8f + b.up * 0.6f : body.transform_point(mid);
         b.strength = std::clamp(strength, 0.0f, 1.0f);
+        if (i != 0 && !night_ && !tod_.active()) b.strength = 0.0f; // siang: hanya lampu pemain
+        const bool blink_off = std::fmod(weather_seconds(), 0.2) >= 0.1;
+        if (i == 0 && (flash_lamps ? blink_off : lamp_mode == 2)) b.strength = 0.0f; // kedip tetap jalan walau lampu mati
+        if (i != 0 && sim::ai::setelan::kAiBolehKedip && blink_off) {
+            const float dx = cars[0].position.x - cars[i].position.x, dz = cars[0].position.z - cars[i].position.z;
+            const float ahead = dx * cars[i].forward.x + dz * cars[i].forward.z, side = dx * cars[i].right.x + dz * cars[i].right.z;
+            if (ahead > 0 && ahead < sim::ai::setelan::kJarakAiKedip && std::fabs(side) < 3.0f) b.strength = 0.0f;
+        }
         const RVec d = b.pos - eye;
         all.emplace_back(render::dot(d, d), b);
     }

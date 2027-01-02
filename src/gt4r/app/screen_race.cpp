@@ -2014,7 +2014,7 @@ public:
         world_->step(inputs_, hold, demo ? demo_bspec_ : (auto_drive || watched_ || live_demo_ || setup_.auto_drive), u32(std::max(0, flow_.hold_left() - 1)));
         suspend_check_post();
         if (recording_ && !demo && world_->pit_took_default(0) && records_.back().bytes[0x10] == 0)
-            for (size_t k = 0; k < 4; ++k) records_.back().bytes[0x10 + k] = k ? 0xFE : 1; // (0x35BF08 posts it in the step's mail)
+            for (size_t k = 0; k < 3; ++k) records_.back().bytes[0x10 + k] = k ? 0xFE : 1; // (0x35BF08 posts it in the step's mail)
         // GT4R_DEMO_LOG=<n>: a demonstration's car every n steps (the record's x, y: the course's x, -z), to compare with a
         // run of the program's own step (gt4r_diff demo).
         if (demo)
@@ -5945,8 +5945,45 @@ public:
         if (!playing()) return {};
         return {.ghost = race_->ghost_to_switch(), .line = race_->line_to_switch(), .ghost_off = race_->ghost_off(), .line_off = race_->line_off()};
     }
+    // Tombol LAMPU, KEDIP, AI di tengah atas layar saat mengemudi.
+    SDL_FRect extra_button(int k) const {
+        const float x = extra_pos_[k][0] >= 0 ? extra_pos_[k][0] : extra_ui_w_ / 2 - 112 + float(k) * 76;
+        const float y = extra_pos_[k][1] >= 0 ? extra_pos_[k][1] : 44.0f;
+        return SDL_FRect{std::clamp(x, 0.0f, std::max(0.0f, extra_ui_w_ - 72)), y, 72, 26};
+    }
+    static std::string extra_file() {
+        char* dir = SDL_GetPrefPath("gt4r", "tombol");
+        const std::string out = dir ? std::string(dir) + "tombol2.bin" : std::string();
+        SDL_free(dir);
+        return out;
+    }
+    void extra_load() {
+        if (extra_loaded_) return;
+        extra_loaded_ = true;
+        if (SDL_IOStream* f = SDL_IOFromFile(extra_file().c_str(), "rb")) {
+            float p[3][2];
+            if (SDL_ReadIO(f, p, sizeof p) == sizeof p) std::memcpy(extra_pos_, p, sizeof p);
+            SDL_CloseIO(f);
+        }
+    }
+    void extra_save() const {
+        if (SDL_IOStream* f = SDL_IOFromFile(extra_file().c_str(), "wb")) {
+            SDL_WriteIO(f, extra_pos_, sizeof extra_pos_);
+            SDL_CloseIO(f);
+        }
+    }
+    int extra_button_at(float x, float y) const {
+        if (extra_ui_w_ <= 0 || !playing()) return -1;
+        for (int k = 0; k < 3; ++k) {
+            const SDL_FRect b = extra_button(k);
+            if (x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h) return k;
+        }
+        return -1;
+    }
     // The pit stop menu's items, tapped before any on-screen control over them.
-    bool takes_touch(float x, float y) const override { return pit_open_ && pit_ && !race_->replaying() && RaceHud::movie_button_at(*pit_, x, y); }
+    bool takes_touch(float x, float y) const override {
+        return extra_button_at(x, y) >= 0 || (pit_open_ && pit_ && !race_->replaying() && RaceHud::movie_button_at(*pit_, x, y));
+    }
     bool touch_top_row() const override { return race_ != nullptr; } // (its display's top corners under the menu layout's buttons)
     // A replay, a demonstration or a Prologue lesson's guide film watched: not a pause, a quick menu, the results or a replay
     // held still, which are used.
@@ -6392,6 +6429,37 @@ public:
             if (race_) editor_->event(e, editor_scene());
             return;
         }
+        // Tombol tambahan: ketuk = tekan, tahan lalu geser = pindahkan.
+        const bool finger = (e.type == SDL_EVENT_FINGER_DOWN || e.type == SDL_EVENT_FINGER_MOTION || e.type == SDL_EVENT_FINGER_UP) &&
+                            e.tfinger.touchID != SDL_MOUSE_TOUCHID;
+        const bool mouse = (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN || e.type == SDL_EVENT_MOUSE_BUTTON_UP) && e.button.which != SDL_TOUCH_MOUSEID;
+        if (finger || mouse) {
+            const float x = finger ? e.tfinger.x : e.button.x, y = finger ? e.tfinger.y : e.button.y;
+            const SDL_FingerID id = finger ? e.tfinger.fingerID : 0;
+            if (e.type == SDL_EVENT_FINGER_DOWN || e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
+                const int k = extra_button_at(x, y);
+                if (k >= 0 && extra_drag_ < 0) {
+                    const SDL_FRect b = extra_button(k);
+                    extra_drag_ = k, extra_finger_ = id, extra_moved_ = false;
+                    extra_dx_ = x - b.x, extra_dy_ = y - b.y, extra_x0_ = x, extra_y0_ = y;
+                    return;
+                }
+            } else if (extra_drag_ >= 0 && id == extra_finger_) {
+                if (std::fabs(x - extra_x0_) + std::fabs(y - extra_y0_) > 14) extra_moved_ = true;
+                if (extra_moved_) extra_pos_[extra_drag_][0] = std::max(0.0f, x - extra_dx_), extra_pos_[extra_drag_][1] = std::max(0.0f, y - extra_dy_);
+                if (e.type != SDL_EVENT_FINGER_MOTION) {
+                    if (extra_moved_) extra_save();
+                    else if (playing()) {
+                        RaceWorld& wd = race_->world();
+                        if (extra_drag_ == 0) wd.lamp_mode = (wd.lamp_mode + 1) % 3;
+                        else if (extra_drag_ == 1) wd.flash_lamps = !wd.flash_lamps;
+                        else wd.race_line = !wd.race_line;
+                    }
+                    extra_drag_ = -1;
+                }
+                return;
+            }
+        }
         if (e.type == SDL_EVENT_DID_ENTER_FOREGROUND) {
             bg_episode_.foreground();
             return;
@@ -6714,6 +6782,22 @@ public:
         if (pit_open_ && pit_ && hud_ && !results_shown() && !race_->replaying()) hud_->draw_movie(*pit_movie_, *pit_);
         if (!paused_ && song_shown_ > 0) draw_song(app, ui, false);
         if (!paused_ && !export_setup_) draw_scrub(ui);
+        extra_ui_w_ = float(ui.width());
+        extra_load();
+        if (playing()) {
+            const RaceWorld& wd = race_->world();
+            const char* const lamps[] = {"LAMPU AUTO", "LAMPU ON", "LAMPU OFF"};
+            const char* const label[] = {lamps[wd.lamp_mode], "KEDIP", wd.race_line ? "LINE ON" : "LINE OFF"};
+            for (const auto& d : wd.line_dots(race_->shown()[0], float(ui.width()), float(ui.height()))) {
+                const Color c = d.level == 2 ? Color{235, 50, 40, 210} : d.level == 1 ? Color{240, 200, 30, 210} : Color{40, 210, 90, 190};
+                ui.fill_round(d.x - 3, d.y - 2, 6, 4, 2, c);
+            }
+            for (int k = 0; k < 3; ++k) {
+                const SDL_FRect b = extra_button(k);
+                ui.fill_round(b.x, b.y, b.w, b.h, 6, k == 1 && wd.flash_lamps ? Color{230, 180, 30, 230} : Color{12, 14, 20, 170});
+                ui.text(b.x + (b.w - Ui::text_width(label[k])) / 2, b.y + 9, label[k], colors::kText);
+            }
+        }
         if (!editor_ && !benchmark_ && !replay_paused_ && !scrubber_.picture_held()) {
             // Online the simulation waits for the other players. The frame clock runs from entry even while waiting.
             const float cover = online_ ? race::start_cover(float(clock_)) : std::max(race_->picture_cover(), replay_exit_.cover());
@@ -9886,6 +9970,12 @@ private:
     std::unique_ptr<race::StrobePlayer> pit_; // the PIT STOP menu
     PitChoice pit_choice_;
     bool pit_open_ = false, pit_touched_ = false;
+    float extra_ui_w_ = 0;
+    float extra_pos_[3][2] = {{-1, -1}, {-1, -1}, {-1, -1}};
+    float extra_dx_ = 0, extra_dy_ = 0, extra_x0_ = 0, extra_y0_ = 0;
+    SDL_FingerID extra_finger_ = 0;
+    int extra_drag_ = -1;
+    bool extra_moved_ = false, extra_loaded_ = false;
     std::unique_ptr<race::StrobePlayer> monitor_; // B-spec's Race Monitor, while it is up
     int monitor_speed_ = 1;                       // its view speed (the monitor's +0x74): the race's steps a frame while it is up
     bool monitor_map_ = true;                     // the course map shown (the monitor's +0x70: MAP_PANEL), else the rows' L / P / Best

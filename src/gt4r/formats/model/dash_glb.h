@@ -32,7 +32,7 @@ std::vector<std::string> missing_objects(const std::string& path, const std::vec
 Bytes without_objects(ByteSpan glb, const std::vector<std::string>& objects);
 
 struct Models {
-    std::array<gt3r::scene::Model, 2> needle; // the tachometer's and the speedometer's, as modeled
+    std::array<gt3r::scene::Model, 3> needle; // the tachometer's and the speedometer's, as modeled
     gt3r::scene::Model lit;                   // the rest: each mesh's node is its number (ModCarDash::digit, segment ..)
 };
 // In the loader's frame (x to the right, the front at -z). `picture`: one of ModCarDash::pictures() decoded, none to leave its

@@ -1798,7 +1798,7 @@ void CarVisual::build_dash(const ModCarBody& b, const std::string& name) try {
             for (scene::Vertex& v : mesh.vertices) v.pos[1] -= dash_down_;
         model.compute_bounds();
     };
-    for (size_t i = 0; i < 2; ++i)
+    for (size_t i = 0; i < 3; ++i)
         if (!m.needle[i].meshes.empty()) lower(m.needle[i]), to_gpu(dash_needles_[i], std::move(m.needle[i]));
     if (!m.lit.meshes.empty()) lower(m.lit), to_gpu(dash_lit_, std::move(m.lit));
     b.dash->show({}, dash_rest_);
@@ -1812,12 +1812,12 @@ void CarVisual::add_dash(std::vector<render::DrawItem>& items, const Mat4& body,
     constexpr float kFar = 40; // (too small to read from further off)
     const db::ModCarDash::Reading rest;
     const db::ModCarDash::Reading& now = view ? view->reading : rest;
-    for (size_t i = 0; i < 2; ++i) {
+    for (size_t i = 0; i < 3; ++i) {
         if (!dash_needles_[i]) continue;
-        const db::ModCarDash::Needle& n = i ? dash_->speed : dash_->tach;
+        const db::ModCarDash::Needle& n = i == 2 ? dash_->steer : i ? dash_->speed : dash_->tach;
         // The file's half turn about Y (own_body) leaves the way round as it is.
         const render::Vec3 pivot{-n.pivot[0], n.pivot[1] - dash_down_, -n.pivot[2]};
-        const float half = (i ? dash_->speed_degrees(now) : dash_->tach_degrees(now)) * 3.14159265f / 360.0f, s = std::sin(half);
+        const float half = (i == 2 ? n.degrees(now.steer_deg) : i ? dash_->speed_degrees(now) : dash_->tach_degrees(now)) * 3.14159265f / 360.0f, s = std::sin(half);
         render::DrawItem it{dash_needles_[i].get(),
                             body * render::translate(pivot) * render::rotate_quat(std::cos(half), -n.axis[0] * s, n.axis[1] * s, -n.axis[2] * s) * render::translate(-pivot), 0};
         it.draw_distance = kFar;

@@ -159,7 +159,15 @@ public:
     // A mod course's weather (the shared engine's race/weather.h; [weather] of its INI): its clock in seconds since the run
     // began (Animations::weather_steps: kept by a replay, its keyframes and a photo's moment), the lightning's flash now.
     double weather_seconds() const;
-    bool flash_lamps = false; // tombol KEDIP: lampu depan mobil pemain berkedip
+    bool flash_lamps = false; // tombol KEDIP
+    int lamp_mode = 0;        // tombol LAMPU: 0 auto (malam saja), 1 selalu nyala, 2 mati
+    bool race_line = false;   // tombol LINE
+    struct LineDot { float x, y; int level; }; // 0 hijau, 1 kuning (siap rem), 2 merah (rem)
+    std::vector<LineDot> line_dots(const race::CarState& me, float w, float h) const;
+    gt3r::render::Mat4 line_view{};
+    gt3r::render::Vec3 line_eye{};
+    float line_fov = 1.2f;
+    int ai_level = 1;         // tombol AI: 0 santai, 1 normal, 2 agresif
     float weather_flash() const;
     // The race's sound held or going again, and with it a mod course's rain (present() starts it again).
     void pause_sound(bool paused);

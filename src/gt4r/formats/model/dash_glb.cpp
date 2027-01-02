@@ -193,6 +193,7 @@ Models build(ByteSpan glb, const ModCarDash& dash, const Picture& picture, const
     Models out;
     if (!dash.tach.points.empty()) out.needle[0] = objects.load(std::string(ModCarDash::kTach), false, options, name);
     if (!dash.speed.points.empty()) out.needle[1] = objects.load(std::string(ModCarDash::kSpeed), false, options, name);
+    if (!dash.steer.points.empty()) out.needle[2] = objects.load(std::string(ModCarDash::kSteer), false, options, name);
     for (scene::Model& needle : out.needle) needle.compute_bounds();
 
     scene::Model& lit = out.lit;

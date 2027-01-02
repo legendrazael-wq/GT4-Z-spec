@@ -21,6 +21,7 @@ using DashText = std::map<std::string, std::string>; // a section's keys and the
 struct ModCarDash {
     // The needles' own objects have these names. The others are named by the sections.
     static constexpr std::string_view kTach = "tach_needle", kSpeed = "speed_needle";
+    static constexpr std::string_view kSteer = "steering_wheel";
 
     struct Needle {
         std::array<float, 3> pivot{}, axis{};        // in the .glb's coordinates, the axis out of the dial
@@ -28,7 +29,7 @@ struct ModCarDash {
         // Counterclockwise as seen from the axis' end. Held at the first and last point.
         float degrees(float reading) const;
     };
-    Needle tach, speed;
+    Needle tach, speed, steer; // steer: setir; reading = derajat putar setir
 
     enum class Units { Kmh, Mph, Player } units = Units::Kmh;
     // A number's places from left to right, and its picture of 11 cells: 0 to 9, then N.
@@ -56,6 +57,7 @@ struct ModCarDash {
     struct Reading {
         int rpm = 0;
         int gear = 0;            // 0 neutral, -1 reverse
+        float steer_deg = 0;     // putaran setir (derajat, + kiri)
         float speed = 0;         // m/s
         bool player_mph = false; // the player's units
         int picture = 0;         // counts 60ths, for the blinking light

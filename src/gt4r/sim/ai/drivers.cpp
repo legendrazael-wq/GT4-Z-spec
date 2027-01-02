@@ -1,4 +1,5 @@
 #include "gt4r/sim/ai/drivers.h"
+#include "gt4r/sim/ai/ai_setelan.h"
 
 #include "gt4r/sim/suspend_snapshot.h"
 
@@ -41,6 +42,7 @@ struct Field::Driver {
     int index = 0;          // the car's grid index
     int drive_class = 0;
     Params p;
+    std::optional<std::pair<decltype(Params::brake), decltype(Params::brake)>> base_pace; // corner_scale, brake asli
     // The plan (the driver object D, 0x463C00 ..).
     int line = 6, prev_line = 6, next = 0, mode = 0, next_kind = 0; // +0x1C / +0x21 / +0x1D / +0x1E / +0x1F
     F v_cur, v_next;        // +0x24 / +0x28
@@ -2191,7 +2193,15 @@ void Field::decide_car(size_t car, race::CarInput& in) {
     {
         const ex::Car& c = session_->record(d.car);
         if ((d.control != 0 || d.kind != 0) && c.race_hold == 0 && (c.hold != 0 || d.kind == 8)) idle(d);
-        else decide(d);
+        else {
+            if (d.control == 2) { // hanya mobil komputer
+                if (!d.base_pace) d.base_pace = std::pair{d.p.corner_scale, d.p.brake};
+                const bool hard = user_level == 2;
+                d.p.corner_scale = hard ? decltype(Params::brake)(d.base_pace->first.host() * setelan::kAgresifTikung) : d.base_pace->first;
+                d.p.brake = hard ? decltype(Params::brake)(d.base_pace->second.host() * setelan::kAgresifRem) : d.base_pace->second;
+            }
+            decide(d);
+        }
     }
     const bool smart = smart_drive(d); // (its throttle goes in as it is)
     // The outputs into the controls (0x464F38): the throttle pedal slews to the wanted throttle by the step in the arcs.
@@ -2208,7 +2218,13 @@ void Field::decide_car(size_t car, race::CarInput& in) {
     in.steer = std::clamp(-share, -1.0f, 1.0f);
     in.steer_angle = steer; // the session takes the angle itself (the command F +0x468), past the pad's lock curve
     in.throttle = d.applied_throttle;
+    if (d.control == 2 && user_level == 0) in.throttle *= setelan::kSantaiGas;
+    if (d.control == 2 && d.car < 32 && (user_yield >> d.car & 1u)) in.throttle *= setelan::kMinggirGas;
     in.brake = d.brake.host();
+    if (d.control == 2 && d.car < 32 && (user_yield >> d.car & 1u)) {
+        const float side = (user_yield_right >> d.car & 1u) ? -1.0f : 1.0f; // + = kiri
+        in.steer_angle += side * setelan::kMinggirSetir;
+    }
     in.reverse = d.reverse;
     // (a player's car its driver drives, in its rolling start, the pits or after its finish, keeps its control source, 0: F +0x467
     // tells the input)
