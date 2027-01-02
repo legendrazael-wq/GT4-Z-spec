@@ -215,6 +215,8 @@ public:
                                        std::span<const size_t> computer, const Pace& pace = {});
 
     // The inputs during a start's countdown: the engines held around their shift speed.
+    int user_level = 1;      // 0 santai, 1 normal, 2 agresif (tombol AI)
+    unsigned user_yield = 0; // bit per mobil: sedang dikedip pemain
     void hold(std::span<race::CarInput> inputs);
     // The inputs for the next step (call once per Session step, before it).
     void drive(std::span<race::CarInput> inputs);

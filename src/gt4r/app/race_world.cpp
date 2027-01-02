@@ -1,4 +1,5 @@
 #include "gt4r/app/race_world.h"
+#include "gt4r/sim/ai/ai_setelan.h"
 #include "gt4r/app/world_record.h"
 
 #include "gt4r/net/lan_rules.h"
@@ -1168,6 +1169,19 @@ void RaceWorld::step(std::span<const race::CarInput> inputs, bool hold, bool pla
     for (size_t i = 0; field_ && session_ && i < ended_.size(); ++i)
         if (ended_[i]) session_->set_ended_kind(i, u8(field_->kind(i)));
     if (field_ && session_) // (each driver deciding within the step; the player's own input kept once he drives)
+    {
+        field_->user_level = ai_level;
+        unsigned yield = 0;
+        const auto cars = session_->cars();
+        for (size_t i = 1; flash_lamps && i < cars.size() && i < 32; ++i) {
+            const auto& me = cars[0];
+            const float dx = cars[i].position.x - me.position.x, dz = cars[i].position.z - me.position.z;
+            const float ahead = dx * me.forward.x + dz * me.forward.z, side = dx * me.right.x + dz * me.right.z;
+            if (ahead > 0 && ahead < sim::ai::setelan::kJarakDikedip && std::fabs(side) < 5.0f) yield |= 1u << i;
+        }
+        field_->user_yield = yield;
+    }
+    if (field_ && session_)
         field_->step(*session_, driven, computer_player_ && !player_by_computer ? 0 : -1, hold ? std::max(1u, hold_left) : 0);
     else if (hold && session_) session_->hold_once(inputs);
     else if (hold) {
@@ -2453,6 +2467,7 @@ race::CarVisual::DashView* RaceWorld::dash_of(size_t i, const race::CarState& s)
     if (m.dashes.size() != car_visuals_.size()) m.dashes.resize(car_visuals_.size()); // (not while a picture's items point into it)
     race::CarVisual::DashView& d = m.dashes[i];
     d.reading = {.rpm = int(s.engine_rpm), .gear = s.gear, .speed = s.speed, .player_mph = dash_mph_, .picture = m.dash_clock};
+    d.reading.steer_deg = -s.wheels[0].steer * 57.2958f * 14.0f; // rasio setir 14 : 1
     if (const float scale = course_->color_scale(); race::engine_multiplies_picture() && scale > 0) d.glow = 1 / scale;
     if (i < dash_laps_.size()) d.reading.lap_ms = dash_laps_[i].first, d.reading.lap = dash_laps_[i].second;
     return &d;
@@ -2929,6 +2944,13 @@ std::vector<render::DrawOptions::Beam> RaceWorld::head_beams(std::span<const rac
         for (const gt3r::race::CarLampRecord& r : head) mid = mid + r.pos * (1.0f / float(head.size()));
         b.pos = head.empty() ? at + b.fwd * 1.8f + b.up * 0.6f : body.transform_point(mid);
         b.strength = std::clamp(strength, 0.0f, 1.0f);
+        const bool blink_off = std::fmod(weather_seconds(), 0.4) >= 0.2;
+        if (i == 0 && (flash_lamps ? blink_off : lamps_off)) b.strength = 0.0f; // kedip tetap jalan walau lampu mati
+        if (i != 0 && sim::ai::setelan::kAiBolehKedip && blink_off) {
+            const float dx = cars[0].position.x - cars[i].position.x, dz = cars[0].position.z - cars[i].position.z;
+            const float ahead = dx * cars[i].forward.x + dz * cars[i].forward.z, side = dx * cars[i].right.x + dz * cars[i].right.z;
+            if (ahead > 0 && ahead < sim::ai::setelan::kJarakAiKedip && std::fabs(side) < 3.0f) b.strength = 0.0f;
+        }
         const RVec d = b.pos - eye;
         all.emplace_back(render::dot(d, d), b);
     }

@@ -11,7 +11,7 @@ namespace gt4r::db {
 namespace {
 
 constexpr std::string_view kDashKeys[] = {
-    "tach_pivot", "tach_axis", "tach_sweep_deg", "tach_max", "tach_points",
+    "steer_pivot", "steer_axis", "tach_pivot", "tach_axis", "tach_sweep_deg", "tach_max", "tach_points",
     "speed_pivot", "speed_axis", "speed_sweep_deg", "speed_max", "speed_points", "speed_units",
     "digits", "speed_digits", "rpm_digits", "gear_digit", "gear_reverse", "leading_zeros",
     "speed_digits_picture", "rpm_digits_picture", "gear_digits_picture",
@@ -157,6 +157,13 @@ std::optional<ModCarDash> read_dash(const DashText& dash, const DashText& lap_bo
     }
     d.tach = in.needle("tach", max_rpm);
     d.speed = in.needle("speed", std::nullopt);
+    if (in.has("steer_pivot") && in.has("steer_axis")) {
+        d.steer.pivot = in.point("steer_pivot"), d.steer.axis = in.point("steer_axis");
+        const float len = std::sqrt(d.steer.axis[0] * d.steer.axis[0] + d.steer.axis[1] * d.steer.axis[1] + d.steer.axis[2] * d.steer.axis[2]);
+        if (!(len > 1e-4f)) in.bad("steer_axis has no direction");
+        for (float& v : d.steer.axis) v /= len;
+        d.steer.points = {{-540.0f, -540.0f}, {540.0f, 540.0f}};
+    }
     d.speed_digits = in.digits("speed_digits", "speed_digits_picture", 3);
     d.rpm_digits = in.digits("rpm_digits", "rpm_digits_picture", 5);
     d.gear_digit = in.digits("gear_digit", "gear_digits_picture", 1);
@@ -252,6 +259,7 @@ std::vector<std::string> ModCarDash::objects() const {
     std::vector<std::string> out;
     if (!tach.points.empty()) out.emplace_back(kTach);
     if (!speed.points.empty()) out.emplace_back(kSpeed);
+    if (!steer.points.empty()) out.emplace_back(kSteer);
     for (const Digits* d : numbers()) out.insert(out.end(), d->places.begin(), d->places.end());
     out.insert(out.end(), bar.begin(), bar.end());
     for (const std::string* one : {&shift, &reverse})

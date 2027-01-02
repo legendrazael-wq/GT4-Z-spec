@@ -487,7 +487,7 @@ private:
     bool own_body_ = false; // a mod's body of its own (a glTF), not the model's
     // Its working dash: the needles (the tachometer's, the speedometer's), what is lit, and the lit numbers at rest.
     std::optional<db::ModCarDash> dash_;
-    std::array<std::unique_ptr<render::GpuModel>, 2> dash_needles_;
+    std::array<std::unique_ptr<render::GpuModel>, 3> dash_needles_;
     std::unique_ptr<render::GpuModel> dash_lit_;
     std::vector<u16> dash_rest_;
     float dash_down_ = 0; // the body's drop (own_body's)
