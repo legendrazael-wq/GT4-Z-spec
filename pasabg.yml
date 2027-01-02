@@ -1,0 +1,17 @@
+name: pasang-patch
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  pasang:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          git apply --ignore-whitespace mod.patch
+          rm mod.patch
+          git config user.name "patch-bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add -A
+          git commit -m "Pasang mod"
+          git push
